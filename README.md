@@ -1,99 +1,56 @@
-import json
+from types import SimpleNamespace
 
-from openai import AzureOpenAI
-
-from app.core.config import settings
+from app.services.retrieval.reranker_service import RerankerService
 
 
-class RerankerService:
-
+class DummyClient:
     def __init__(self):
-        self.client = AzureOpenAI(
-            api_key=settings.AZURE_OPENAI_API_KEY,
-            azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
-            api_version=settings.AZURE_OPENAI_GPT5DOT1_API_VERSION,
-        )
-        self.model = settings.AZURE_OPENAI_GPT5DOT1_DEPLOYMENT_NAME
-
-    def _score_chunk(
-        self,
-        query: str,
-        chunk_text: str,
-    ) -> float:
-        if not self.client or not self.model:
-            return 0.0
-
-        prompt = (
-            "You are a retrieval reranker. Score how relevant the "
-            "chunk is to the query on a scale from 0.0 to 1.0. "
-            "Return ONLY valid JSON with keys 'score' and 'reason'.\n\n"
-            f"Query: {query}\n"
-            f"Chunk: {chunk_text}"
-        )
-
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "You are a strict relevance scorer.",
-                },
-                {
-                    "role": "user",
-                    "content": prompt,
-                },
-            ],
-            temperature=0,
-            max_completion_tokens=300,
-        )
-
-        content = response.choices[0].message.content or "{}"
-
-        try:
-            parsed = json.loads(content)
-            score = float(parsed.get("score", 0.0))
-            return max(0.0, min(1.0, score))
-        except (json.JSONDecodeError, TypeError, ValueError):
-            return 0.0
-
-    def rerank(
-        self,
-        query: str,
-        chunks,
-        fused_results,
-        top_k: int = 5,
-    ):
-
-        fused_score_map = {
-            str(item["chunk_id"]): item["score"]
-            for item in fused_results
-        }
-
-        reranked_results = []
-
-        for chunk in chunks:
-            chunk_id = str(chunk.chunk_id)
-
-            if chunk_id not in fused_score_map:
-                continue
-
-            gpt_score = self._score_chunk(
-                query=query,
-                chunk_text=chunk.text,
+        self.chat = SimpleNamespace(
+            completions=SimpleNamespace(
+                create=self._create
             )
-
-            final_score = fused_score_map[chunk_id] + gpt_score
-
-            reranked_results.append(
-                {
-                    "chunk": chunk,
-                    "score": final_score,
-                }
-            )
-
-        reranked_results.sort(
-            key=lambda item: item["score"],
-            reverse=True,
         )
 
-        return reranked_results[:top_k]
+    def _create(self, **kwargs):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content='{"score": 0.9, "reason": "very relevant"}'
+                    )
+                )
+            ]
+        )
+
+
+def test_rerank_uses_gpt_score_when_available(monkeypatch):
+    service = RerankerService()
+    service.client = DummyClient()
+    service.model = "test-deployment"
+
+    scored_chunks = []
+
+    def fake_score_chunk(query, chunk_text):
+        scored_chunks.append((query, chunk_text))
+        return 0.9
+
+    monkeypatch.setattr(
+        RerankerService,
+        "_score_chunk",
+        fake_score_chunk,
+        raising=False,
+    )
+
+    chunk = SimpleNamespace(chunk_id="42", text="Azure OpenAI GPT reranking")
+
+    results = service.rerank(
+        query="What is Azure OpenAI reranking?",
+        chunks=[chunk],
+        fused_results=[{"chunk_id": "42", "score": 1.0}],
+        top_k=1,
+    )
+
+    assert len(results) == 1
+    assert results[0]["chunk"] is chunk
+    assert scored_chunks == [("What is Azure OpenAI reranking?", "Azure OpenAI GPT reranking")]
+    assert results[0]["score"] > 1.0
