@@ -1,73 +1,104 @@
-def _build_findings(
-    self,
-    external_results: list[dict],
-) -> list[ResearchFinding]:
+def _extract_citations(
+        self,
+        findings: list[ResearchFinding],
+    ) -> list[Citation]:
 
-    findings: list[ResearchFinding] = []
+        citations = []
+        seen = set()
 
-    for item in external_results:
+        for finding in findings:
 
-        title = (
-            item.get("title")
-            or "Research Finding"
-        )
+            for citation in finding.citations:
 
-        summary = (
-            item.get("content")
-            or item.get("summary")
-            or item.get("snippet")
-            or ""
-        )
+                key = (
+                    citation.url
+                    or ""
+                ).strip().lower()
 
-        url = (
-            item.get("url")
-            or ""
-        )
+                if not key:
+                    continue
 
-        source = (
-            item.get("source")
-            or item.get(
-                "provider",
-                "external_search",
-            )
-        )
+                if key in seen:
+                    continue
 
-        finding_citations: list[Citation] = []
+                seen.add(key)
 
-        if url:
-            finding_citations.append(
-                Citation(
-                    title=title,
-                    url=url,
-                    source=source,
-                    published_date=item.get(
-                        "published_date"
-                    ),
-                    confidence_score=float(
-                        item.get(
-                            "score",
-                            1.0,
-                        )
-                    ),
+                citations.append(
+                    citation
+                )
+
+        return citations
+
+    def _build_trends(
+        self,
+        query: str,
+        trend_csv_path: str | None,
+    ) -> list[TrendMetric]:
+
+        if not trend_csv_path:
+            return []
+
+        try:
+            trend = (
+                self.trend_analyzer_service.analyze_csv(
+                    csv_path=trend_csv_path,
+                    topic=query,
                 )
             )
 
-        findings.append(
-            ResearchFinding(
-                title=title,
-                summary=summary,
-                category="external_research",
-                sentiment="neutral",
-                citations=finding_citations,
-                metadata={
-                    "source": source,
-                    "url": url,
-                    "provider": item.get(
-                        "provider",
-                        "external_search",
-                    ),
-                },
-            )
-        )
+            return [trend]
 
-    return findings
+        except Exception:
+            return []
+
+    def _build_forecasts(
+        self,
+        query: str,
+        forecast_csv_path: str | None,
+    ) -> list[ForecastResult]:
+
+        if not forecast_csv_path:
+            return []
+
+        try:
+            forecast = (
+                self.forecasting_service.forecast_csv(
+                    csv_path=forecast_csv_path,
+                    topic=query,
+                )
+            )
+
+            return [forecast]
+
+        except Exception:
+            return []
+
+    def should_trigger_research(
+        self,
+        query: str,
+    ) -> bool:
+
+        query = query.lower()
+
+        keywords = [
+            "research",
+            "latest",
+            "recent",
+            "trend",
+            "market",
+            "competitor",
+            "industry",
+            "news",
+            "forecast",
+            "predict",
+            "future",
+            "outlook",
+            "signals",
+            "external",
+            "web",
+        ]
+
+        return any(
+            keyword in query
+            for keyword in keywords
+        )
